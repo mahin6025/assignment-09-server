@@ -17,23 +17,28 @@ app.use(express.json());
 const port = process.env.PORT || 8000;
 
 const client = new MongoClient(process.env.MONGODB_URI);
-let groupCollection;
+let menuItemCollection;
+let orderCollection;
 let paymentCollection;
 let userCollection;
 
 // ডাটাবেস কানেকশন ফাংশন
 async function connectToMongoDB() {
   try {
-    if (!groupCollection) {
+    if (!menuItemCollection) {
       await client.connect();
       console.log("You successfully connected to MongoDB!");
-      const db = client.db("studycircling");
-      groupCollection = db.collection("groups");
-      paymentCollection = db.collection("payments");
-      userCollection = db.collection("user");
+      const db = client.db("pizzahub");
+
+menuItemCollection = db.collection("menuItems"); // নতুন
+orderCollection = db.collection("orders"); // নতুন
+paymentCollection = db.collection("payments");
+userCollection = db.collection("user");
     }
-    return groupCollection;
+
+    return menuItemCollection;
   } catch (err) {
+    
     console.error("MongoDB Connection Error:", err);
     throw err;
   }
@@ -117,7 +122,7 @@ app.get("/", (req, res) => {
   res.send("Hello World from PH..");
 });
 
-app.post("/groups", verifyToken, async (req, res) => {
+app.post("/menu-items", verifyToken, async (req, res) => {
   try {
     const data = {
       ...req.body,
@@ -125,65 +130,65 @@ app.post("/groups", verifyToken, async (req, res) => {
       createdAt: new Date(),
     };
 
-    const result = await groupCollection.insertOne(data);
+    const result = await menuItemCollection.insertOne(data);
 
     res.status(201).send(result);
   } catch (err) {
     res.status(500).send({
-      message: "Failed to create group",
+      message: "Failed to create menu item",
       error: err.message,
     });
   }
 });
 
-// Get All Approved Groups
-app.get("/groups", verifyToken, async (req, res) => {
+// Get All Approved Menu Items
+app.get("/menu-items", verifyToken, async (req, res) => {
   try {
-    const groups = await groupCollection
+    const menuItems = await menuItemCollection
       .find({ status: "approved" })
       .sort({ createdAt: -1 })
       .toArray();
 
-    res.send(groups);
+    res.send(menuItems);
   } catch (err) {
     res.status(500).send({
-      message: "Failed to fetch groups",
+      message: "Failed to fetch menu items",
       error: err.message,
     });
   }
 });
 
-app.get("/groups/:id", async (req, res) => {
+app.get("/menu-items/:id", async (req, res) => {
   try {
-    const group = await groupCollection.findOne({
+    const menuItem = await menuItemCollection.findOne({
       _id: new ObjectId(req.params.id),
     });
-    if (!group) return res.status(404).send({ message: "Group not found" });
-    res.send(group);
+    if (!menuItem) return res.status(404).send({ message: "Menu item not found" });
+    res.send(menuItem);
   } catch (err) {
     res
       .status(500)
-      .send({ message: "Failed to fetch group", error: err.message });
+      .send({ message: "Failed to fetch menu item", error: err.message });
   }
 });
 
-app.get("/my-groups/:email", async (req, res) => {
+app.get("/my-menu-items/:email", async (req, res) => {
   try {
-    const groups = await groupCollection
+    const menuItems = await menuItemCollection
       .find({ userEmail: req.params.email })
       .sort({ createdAt: -1 })
       .toArray();
-    res.send(groups);
+    res.send(menuItems);
   } catch (err) {
     res
       .status(500)
-      .send({ message: "Failed to fetch groups", error: err.message });
+      .send({ message: "Failed to fetch menu items", error: err.message });
   }
 });
 
-app.put("/groups/:id", async (req, res) => {
+app.put("/menu-items/:id", async (req, res) => {
   try {
-    const result = await groupCollection.updateOne(
+    const result = await menuItemCollection.updateOne(
       { _id: new ObjectId(req.params.id) },
       { $set: req.body },
     );
@@ -191,47 +196,47 @@ app.put("/groups/:id", async (req, res) => {
   } catch (err) {
     res
       .status(500)
-      .send({ message: "Failed to update group", error: err.message });
+      .send({ message: "Failed to update menu item", error: err.message });
   }
 });
 
-app.delete("/groups/:id", verifyAdmin, async (req, res) => {
+app.delete("/menu-items/:id", verifyAdmin, async (req, res) => {
   try {
-    const result = await groupCollection.deleteOne({
+    const result = await menuItemCollection.deleteOne({
       _id: new ObjectId(req.params.id),
     });
     res.send(result);
   } catch (err) {
     res
       .status(500)
-      .send({ message: "Failed to delete group", error: err.message });
+      .send({ message: "Failed to delete menu item", error: err.message });
   }
 });
 
-app.post("/groups/:id/join", async (req, res) => {
+app.post("/menu-items/:id/join", async (req, res) => {
   try {
     const { email } = req.body;
-    const groupId = req.params.id;
+    const menuItemId = req.params.id;
 
     if (!email) return res.status(400).send({ message: "Email is required" });
 
-    const group = await groupCollection.findOne({ _id: new ObjectId(groupId) });
-    if (!group) return res.status(404).send({ message: "Group not found" });
+    const menuItem = await menuItemCollection.findOne({ _id: new ObjectId(menuItemId) });
+    if (!menuItem) return res.status(404).send({ message: "Menu item not found" });
 
-    if (group.userEmail === email) {
+    if (menuItem.userEmail === email) {
       return res
         .status(400)
-        .send({ message: "You are the creator of this group" });
+        .send({ message: "You are the creator of this menu item" });
     }
 
-    if (group.members && group.members.includes(email)) {
+    if (menuItem.members && menuItem.members.includes(email)) {
       return res
         .status(400)
-        .send({ message: "You have already joined this group" });
+        .send({ message: "You have already joined this menu item" });
     }
 
-    const result = await groupCollection.updateOne(
-      { _id: new ObjectId(groupId) },
+    const result = await menuItemCollection.updateOne(
+      { _id: new ObjectId(menuItemId) },
       { $addToSet: { members: email } },
     );
 
@@ -241,31 +246,31 @@ app.post("/groups/:id/join", async (req, res) => {
   }
 });
 
-app.get("/joined-groups/:email", async (req, res) => {
+app.get("/joined-menu-items/:email", async (req, res) => {
   try {
-    const groups = await groupCollection
+    const menuItems = await menuItemCollection
       .find({ members: req.params.email })
       .sort({ createdAt: -1 })
       .toArray();
-    res.send(groups);
+    res.send(menuItems);
   } catch (err) {
     res
       .status(500)
-      .send({ message: "Failed to fetch joined groups", error: err.message });
+      .send({ message: "Failed to fetch joined menu items", error: err.message });
   }
 });
 
-app.patch("/groups/:id/approve", verifyAdmin, async (req, res) => {
+app.patch("/menu-items/:id/approve", verifyAdmin, async (req, res) => {
   try {
     const id = req.params.id;
 
     if (!ObjectId.isValid(id)) {
       return res.status(400).send({
-        message: "Invalid Group ID",
+        message: "Invalid Menu Item ID",
       });
     }
 
-    const result = await groupCollection.updateOne(
+    const result = await menuItemCollection.updateOne(
       {
         _id: new ObjectId(id),
         status: "pending",
@@ -280,37 +285,37 @@ app.patch("/groups/:id/approve", verifyAdmin, async (req, res) => {
 
     if (result.matchedCount === 0) {
       return res.status(404).send({
-        message: "Pending group not found",
+        message: "Pending menu item not found",
       });
     }
 
     res.send({
       success: true,
-      message: "Group approved successfully",
+      message: "Menu item approved successfully",
       result,
     });
   } catch (err) {
     res.status(500).send({
-      message: "Failed to approve group",
+      message: "Failed to approve menu item",
       error: err.message,
     });
   }
 });
 
-// Admin: Get All Groups (Pending + Approved)
-app.get("/admin/groups", verifyAdmin, async (req, res) => {
+// Admin: Get All Menu Items (Pending + Approved)
+app.get("/admin/menu-items", verifyAdmin, async (req, res) => {
   try {
-    const groups = await groupCollection
+    const menuItems = await menuItemCollection
       .find({
         status: { $in: ["pending", "approved"] },
       })
       .sort({ createdAt: -1 })
       .toArray();
 
-    res.status(200).send(groups);
+    res.status(200).send(menuItems);
   } catch (err) {
     res.status(500).send({
-      message: "Failed to fetch groups",
+      message: "Failed to fetch menu items",
       error: err.message,
     });
   }
