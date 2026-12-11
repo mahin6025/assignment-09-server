@@ -411,6 +411,16 @@ app.get("/payments", async (req, res) => {
     });
   }
 });
+
+// টেস্ট করার জন্য সব ইউজার দেখার রাউট (সবার জন্য উন্মুক্ত, শুধু টেস্টের জন্য)
+app.get("/user", async (req, res) => {
+  try {
+    const user = await userCollection.find({}).toArray();
+    res.send(user);
+  } catch (err) {
+    res.status(500).send({ message: "Failed to fetch users", error: err.message });
+  }
+});
 // ---------------- Vercel এর জন্য এক্সপোর্ট ----------------
 // লোকাল মেশিনে চালানোর জন্য app.listen, তবে Vercel-এ এটি স্কিপ হবে
 if (process.env.NODE_ENV !== "production") {
