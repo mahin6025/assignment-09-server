@@ -74,7 +74,7 @@ const verifyToken = async (req, res, next) => {
 
   try {
     const { payload } = await jwtVerify(token, JWKS);
-
+     req.user = payload;
     next();
   } catch (error) {
     return res.status(500).send({ msg: "Server Error!" });
@@ -124,15 +124,32 @@ app.get("/", (req, res) => {
 
 app.post("/menu-items", verifyToken, async (req, res) => {
   try {
+    // ১. ডাটাবেস থেকে ইউজারকে খুঁজে বের করা (Premium চেক করার জন্য)
+    const user = await userCollection.findOne({ email: req.user.email });
+
+    if (!user || !user.premium) {
+      return res.status(403).send({ 
+        message: "You need a Premium subscription to add menu items." 
+      });
+    }
+
+    // ২. ডাটা তৈরি করা
     const data = {
       ...req.body,
-      status: "pending",
+      vendorEmail: req.user.email, // টোকেন থেকে ইমেইল নেওয়া হলো
+      vendorName: req.user.name,   // টোকেন থেকে নাম নেওয়া হলো
+      status: "pending",           // শুরুতে পেন্ডিং থাকবে
       createdAt: new Date(),
     };
 
+    // ৩. MongoDB-তে সেভ করা
     const result = await menuItemCollection.insertOne(data);
 
-    res.status(201).send(result);
+    res.status(201).send({
+      success: true,
+      message: "Menu item submitted successfully",
+      result
+    });
   } catch (err) {
     res.status(500).send({
       message: "Failed to create menu item",
@@ -142,7 +159,7 @@ app.post("/menu-items", verifyToken, async (req, res) => {
 });
 
 // Get All Approved Menu Items
-app.get("/menu-items", verifyToken, async (req, res) => {
+app.get("/menu-items", async (req, res) => {
   try {
     const menuItems = await menuItemCollection
       .find({ status: "approved" })
@@ -155,6 +172,73 @@ app.get("/menu-items", verifyToken, async (req, res) => {
       message: "Failed to fetch menu items",
       error: err.message,
     });
+  }
+});
+
+// Vendor Stats for Dashboard
+app.get("/vendor/stats/:email", verifyToken, async (req, res) => {
+  try {
+    const email = req.params.email;
+
+    // ১. মোট মেনু আইটেম
+    const totalItems = await menuItemCollection.countDocuments({ vendorEmail: email });
+
+    // ২. অ্যাপ্রুভড আইটেম (Active)
+    const activeItems = await menuItemCollection.countDocuments({ 
+      vendorEmail: email, 
+      status: "approved" 
+    });
+
+    // ৩. পেন্ডিং অর্ডার
+    const pendingOrders = await orderCollection.countDocuments({ 
+      vendorEmail: email, 
+      status: "pending" 
+    });
+
+    // ৪. অ্যাক্সেপ্টেড অর্ডার
+    const acceptedOrders = await orderCollection.countDocuments({ 
+      vendorEmail: email, 
+      status: "accepted" 
+    });
+
+    // রেসপন্স পাঠানো
+    res.send({
+      totalItems,
+      activeItems,
+      pendingOrders,
+      acceptedOrders
+    });
+  } catch (err) {
+    res.status(500).send({ message: "Failed to fetch stats", error: err.message });
+  }
+});
+// Customer Stats for Dashboard
+app.get("/customer/stats/:email", verifyToken, async (req, res) => {
+  try {
+    const email = req.params.email;
+
+    // মোট, পেন্ডিং, অ্যাক্সেপ্টেড, রিজেক্টেড কাউন্ট
+    const totalOrders = await orderCollection.countDocuments({ customerEmail: email });
+    const pendingOrders = await orderCollection.countDocuments({ customerEmail: email, status: "pending" });
+    const acceptedOrders = await orderCollection.countDocuments({ customerEmail: email, status: "accepted" });
+    const rejectedOrders = await orderCollection.countDocuments({ customerEmail: email, status: "rejected" });
+
+    // শুধুমাত্র পেন্ডিং অর্ডারগুলো (সাম্প্রতিক ৫টি)
+    const recentPendingOrders = await orderCollection
+      .find({ customerEmail: email, status: "pending" }) // যেহেতু Accept/Reject হলে এখানে থাকবে না
+      .sort({ createdAt: -1 })
+      .limit(5)
+      .toArray();
+
+    res.send({
+      totalOrders,
+      pendingOrders,
+      acceptedOrders,
+      rejectedOrders,
+      recentPendingOrders,
+    });
+  } catch (err) {
+    res.status(500).send({ message: "Failed to fetch customer stats", error: err.message });
   }
 });
 
@@ -175,7 +259,7 @@ app.get("/menu-items/:id", async (req, res) => {
 app.get("/my-menu-items/:email", async (req, res) => {
   try {
     const menuItems = await menuItemCollection
-      .find({ userEmail: req.params.email })
+      .find({ vendorEmail: req.params.email }) // userEmail এর জায়গায় vendorEmail করা হলো
       .sort({ createdAt: -1 })
       .toArray();
     res.send(menuItems);
@@ -213,52 +297,95 @@ app.delete("/menu-items/:id", verifyAdmin, async (req, res) => {
   }
 });
 
-app.post("/menu-items/:id/join", async (req, res) => {
+// Create a New Order (Customer)
+// Create a New Order (Customer)
+app.post("/orders", verifyToken, async (req, res) => {
   try {
-    const { email } = req.body;
-    const menuItemId = req.params.id;
+    // ফর্ম থেকে আসা ডাটা
+    const { 
+      items, 
+      totalAmount, 
+      vendorEmail, 
+      deliveryDate, 
+      deliveryAddress, 
+      specialInstructions 
+    } = req.body;
 
-    if (!email) return res.status(400).send({ message: "Email is required" });
-
-    const menuItem = await menuItemCollection.findOne({ _id: new ObjectId(menuItemId) });
-    if (!menuItem) return res.status(404).send({ message: "Menu item not found" });
-
-    if (menuItem.userEmail === email) {
-      return res
-        .status(400)
-        .send({ message: "You are the creator of this menu item" });
+    if (!items || items.length === 0) {
+      return res.status(400).send({ message: "Order items are required" });
     }
 
-    if (menuItem.members && menuItem.members.includes(email)) {
-      return res
-        .status(400)
-        .send({ message: "You have already joined this menu item" });
-    }
+    const newOrder = {
+      items, // [{ id: ..., name: ..., price: ..., quantity: 1 }]
+      totalAmount,
+      vendorEmail,
+      customerEmail: req.user.email,
+      customerName: req.user.name,
+      deliveryDate,
+      deliveryAddress,
+      specialInstructions,
+      status: "pending", // শুরুতে পেন্ডিং
+      createdAt: new Date(),
+    };
 
-    const result = await menuItemCollection.updateOne(
-      { _id: new ObjectId(menuItemId) },
-      { $addToSet: { members: email } },
-    );
-
-    res.send({ success: true, message: "Joined successfully", result });
+    const result = await orderCollection.insertOne(newOrder);
+    res.status(201).send({ success: true, message: "Order placed successfully", result });
   } catch (err) {
-    res.status(500).send({ message: "Failed to join", error: err.message });
+    res.status(500).send({ message: "Failed to place order", error: err.message });
   }
 });
 
-app.get("/joined-menu-items/:email", async (req, res) => {
+// Get Customer's Own Orders
+app.get("/orders/customer/:email", verifyToken, async (req, res) => {
   try {
-    const menuItems = await menuItemCollection
-      .find({ members: req.params.email })
+    if (req.user.email !== req.params.email) {
+      return res.status(403).send({ message: "Access denied." });
+    }
+    const orders = await orderCollection
+      .find({ customerEmail: req.params.email })
       .sort({ createdAt: -1 })
       .toArray();
-    res.send(menuItems);
+    res.send(orders);
   } catch (err) {
-    res
-      .status(500)
-      .send({ message: "Failed to fetch joined menu items", error: err.message });
+    res.status(500).send({ message: "Failed to fetch orders", error: err.message });
   }
 });
+
+// Get Vendor's Orders
+app.get("/orders/vendor/:email", verifyToken, async (req, res) => {
+  try {
+    if (req.user.email !== req.params.email) {
+      return res.status(403).send({ message: "Access denied." });
+    }
+    const orders = await orderCollection
+      .find({ vendorEmail: req.params.email })
+      .sort({ createdAt: -1 })
+      .toArray();
+    res.send(orders);
+  } catch (err) {
+    res.status(500).send({ message: "Failed to fetch orders", error: err.message });
+  }
+});
+
+// Update Order Status (Vendor Accept/Reject)
+app.patch("/orders/:id/status", verifyToken, async (req, res) => {
+  try {
+    const { status } = req.body; // "accepted" অথবা "rejected"
+    if (!["accepted", "rejected"].includes(status)) {
+      return res.status(400).send({ message: "Invalid status" });
+    }
+
+    const result = await orderCollection.updateOne(
+      { _id: new ObjectId(req.params.id) },
+      { $set: { status, updatedAt: new Date() } }
+    );
+    res.send({ success: true, message: `Order ${status}`, result });
+  } catch (err) {
+    res.status(500).send({ message: "Failed to update order status", error: err.message });
+  }
+});
+
+
 
 app.patch("/menu-items/:id/approve", verifyAdmin, async (req, res) => {
   try {
@@ -301,8 +428,35 @@ app.patch("/menu-items/:id/approve", verifyAdmin, async (req, res) => {
     });
   }
 });
+// Reject Menu Item (Admin Only)
+app.patch("/menu-items/:id/reject", verifyAdmin, async (req, res) => {
+  try {
+    const id = req.params.id;
 
-// Admin: Get All Menu Items (Pending + Approved)
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).send({ message: "Invalid Menu Item ID" });
+    }
+
+    const result = await menuItemCollection.updateOne(
+      { 
+        _id: new ObjectId(id), 
+        status: "pending" // <-- এই লাইনটা নতুন যোগ করো
+      },
+      { $set: { status: "rejected", rejectedAt: new Date() } },
+    );
+
+    if (result.matchedCount === 0) {
+      return res.status(404).send({ message: "Pending menu item not found" });
+    }
+
+    res.send({ success: true, message: "Menu item rejected successfully", result });
+  } catch (err) {
+    res.status(500).send({ message: "Failed to reject menu item", error: err.message });
+  }
+});
+
+
+
 app.get("/admin/menu-items", verifyAdmin, async (req, res) => {
   try {
     const menuItems = await menuItemCollection
@@ -320,6 +474,44 @@ app.get("/admin/menu-items", verifyAdmin, async (req, res) => {
     });
   }
 });
+
+// ⬇️ এখানে নতুন কোডটা বসাও ⬇️
+
+// Admin Dashboard Stats
+app.get("/admin/stats", verifyAdmin, async (req, res) => {
+  try {
+    // ১. মোট ভেন্ডর
+    const totalVendors = await userCollection.countDocuments({ role: "vendor" });
+
+    // ২. মোট কাস্টমার
+    const totalCustomers = await userCollection.countDocuments({ role: "customer" });
+
+    // ৩. মোট মেনু আইটেম
+    const totalMenuItems = await menuItemCollection.countDocuments({});
+
+    // ৪. মোট ট্রানজেকশন
+    const totalTransactions = await paymentCollection.countDocuments({});
+
+    // ৫. সাম্প্রতিক সাবমিট করা আইটেম (Pending)
+    const recentItems = await menuItemCollection
+      .find({ status: "pending" })
+      .sort({ createdAt: -1 })
+      .limit(5) // সর্বশেষ ৫টি
+      .toArray();
+
+    res.send({
+      totalVendors,
+      totalCustomers,
+      totalMenuItems,
+      totalTransactions,
+      recentItems,
+    });
+  } catch (err) {
+    res.status(500).send({ message: "Failed to fetch admin stats", error: err.message });
+  }
+});
+
+// ⬆️ নতুন কোড শেষ ⬆️
 
 // Payments Related APIs
 
@@ -396,7 +588,7 @@ app.post("/payments/checkout-verify", async (req, res) => {
 });
 
 // Get All Payments
-app.get("/payments", async (req, res) => {
+app.get("/payments", verifyAdmin, async (req, res) => {
   try {
     const payments = await paymentCollection
       .find({})
@@ -412,13 +604,21 @@ app.get("/payments", async (req, res) => {
   }
 });
 
-// টেস্ট করার জন্য সব ইউজার দেখার রাউট (সবার জন্য উন্মুক্ত, শুধু টেস্টের জন্য)
-app.get("/user", async (req, res) => {
+
+// Get All Users (Admin Only)
+app.get("/admin/users", verifyAdmin, async (req, res) => {
   try {
-    const user = await userCollection.find({}).toArray();
-    res.send(user);
+    const users = await userCollection
+      .find({})
+      .sort({ createdAt: -1 })
+      .toArray();
+
+    res.status(200).send(users);
   } catch (err) {
-    res.status(500).send({ message: "Failed to fetch users", error: err.message });
+    res.status(500).send({
+      message: "Failed to fetch users",
+      error: err.message,
+    });
   }
 });
 // ---------------- Vercel এর জন্য এক্সপোর্ট ----------------
