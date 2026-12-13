@@ -189,24 +189,32 @@ app.get("/vendor/stats/:email", verifyToken, async (req, res) => {
       status: "approved" 
     });
 
-    // ৩. পেন্ডিং অর্ডার
+    // ৩. পেন্ডিং অর্ডার সংখ্যা
     const pendingOrders = await orderCollection.countDocuments({ 
       vendorEmail: email, 
       status: "pending" 
     });
 
-    // ৪. অ্যাক্সেপ্টেড অর্ডার
+    // ৪. অ্যাক্সেপ্টেড অর্ডার সংখ্যা
     const acceptedOrders = await orderCollection.countDocuments({ 
       vendorEmail: email, 
       status: "accepted" 
     });
+
+    // ৫. সাম্প্রতিক পেন্ডিং অর্ডারের লিস্ট (সর্বোচ্চ ৫টি)
+    const recentOrders = await orderCollection
+      .find({ vendorEmail: email, status: "pending" })
+      .sort({ createdAt: -1 })
+      .limit(5)
+      .toArray();
 
     // রেসপন্স পাঠানো
     res.send({
       totalItems,
       activeItems,
       pendingOrders,
-      acceptedOrders
+      acceptedOrders,
+      recentOrders, // <-- নতুন ফিল্ড যোগ করা হলো
     });
   } catch (err) {
     res.status(500).send({ message: "Failed to fetch stats", error: err.message });
