@@ -26,7 +26,7 @@ let userCollection;
 async function connectToMongoDB() {
   try {
     if (!menuItemCollection) {
-      await client.connect();
+      // await client.connect();
       console.log("You successfully connected to MongoDB!");
       const db = client.db("pizzahub");
 
